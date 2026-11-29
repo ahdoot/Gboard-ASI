@@ -44,6 +44,7 @@ public final class FocusGrace {
     private PowerManager.WakeLock displayLock;
     private final Runnable renewDisplay = () -> keepDisplayOn();
     private String candidate = "", lastPreview = "", lastCommitted = "", detachedPreview = "";
+    private final Runnable returnHint = this::hintOriginalField;
     private final Runnable expireMic = () -> endCapture();
     private final Runnable expireText = () -> clear();
     private final BroadcastReceiver screen = new BroadcastReceiver() {
@@ -149,7 +150,10 @@ public final class FocusGrace {
         if (s == null || s.owner != v || s.requested || v.stopping || s.ended || s.detached
                 || v.held || v.touch.press.pointer() >= 0 || !unlocked(v.ime)) return;
         s.requested = DictationMicService.prepare(v.ime, s.number);
-        if (s.requested) s.floatingMic.watch(v.chip);
+        if (s.requested) {
+            if (android.provider.Settings.canDrawOverlays(v.ime)) s.origin.capture(v.chip.getDisplay());
+            s.floatingMic.watch(v.chip);
+        }
     }
 
     static int id() { return session != null && !session.ended && session.requested ? session.number : 0; }
@@ -157,14 +161,16 @@ public final class FocusGrace {
     static void stop(int id) {
         if (session != null && session.number == id) session.endCapture();
     }
-    static void floatingTap(int id, int displayId) {
+    static void floatingTap(int id) {
         FocusGrace s = session;
         if (s == null || s.number != id || !s.detached || s.ended || !s.requested) return;
         if (!unlocked(s.owner.ime)) { s.discard(); return; }
         long now = SystemClock.elapsedRealtime();
         if (s.returnRequested || now >= s.deadline) { s.endCapture(); return; }
         s.returnRequested = true;
-        if (s.origin.open(s.owner.ime, displayId)) {
+        if (s.origin.resume(s.owner.ime)) {
+            // Android can silently ignore a request if the user has since dismissed the task.
+            main.postDelayed(s.returnHint, 1500L);
             // A tap at the end of the grace period still has time for the app switch.
             long handoff = now + 3000L;
             if (session == s && s.detached && !s.ended && s.deadline < handoff) {
@@ -173,8 +179,7 @@ public final class FocusGrace {
                 main.postDelayed(s.expireMic, Math.max(0L, handoff - SystemClock.elapsedRealtime()));
             }
         } else {
-            android.widget.Toast.makeText(s.owner.ime, "Open the original app manually. Tap the mic again to stop.",
-                    android.widget.Toast.LENGTH_SHORT).show();
+            s.hintOriginalField();
         }
     }
 
@@ -214,6 +219,7 @@ public final class FocusGrace {
         if (s.detached) return true;
         if (s.owner.held || s.owner.stopping || s.owner.touch.press.pointer() >= 0
                 || !s.requested || !DictationMicService.allowed(ime)) return false;
+        s.origin.seal();
         s.detachedPreview = s.original.preview;
         s.journal.words.interrupted(s.detachedPreview);
         s.observeClearedDraft(s.owner);
@@ -329,6 +335,7 @@ public final class FocusGrace {
             owner.editor = ic;
             owner.phrase = original;
             detached = false;
+            main.removeCallbacks(returnHint);
             floatingMic.watch(v.chip);
             main.removeCallbacks(expireMic);
             indicate();
@@ -337,6 +344,13 @@ public final class FocusGrace {
         } finally {
             returning = false;
         }
+    }
+
+    private void hintOriginalField() {
+        if (session != this || !detached || !returnRequested || ended || !unlocked(owner.ime)) return;
+        android.widget.Toast.makeText(owner.ime,
+                "Return to your original text field, or tap the mic again to stop.",
+                android.widget.Toast.LENGTH_SHORT).show();
     }
 
     private void indicate() {
@@ -351,6 +365,8 @@ public final class FocusGrace {
         FocusGrace s = session;
         if (s == null || s.owner != v || s.ended) return;
         s.ended = true;
+        main.removeCallbacks(s.returnHint);
+        s.origin.seal();
         s.releaseDisplay();
         s.floatingMic.close();
         main.removeCallbacks(s.expireMic);
