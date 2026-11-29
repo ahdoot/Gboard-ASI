@@ -31,3 +31,5 @@ class DictatedText {
     native boolean acceptsSelection(int a, int b, int c, int d);
     native boolean ownsPreview(int a, int b);
 }
+
+class MicIndicator { static native Iterable<android.view.View> boundKeys(); }

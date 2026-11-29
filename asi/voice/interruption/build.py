@@ -155,7 +155,7 @@ def compile_java(a, work):
     shutil.copy(HERE/'VoiceAbi.java.stub', src)
     compiler = ['java','-jar',a.ecj] if a.ecj else ['javac']
     flags = ['-source','8','-target','8','-proc:none']
-    run(*compiler,*flags,'-classpath',a.android_jar,'-d',abi,src)
+    run(*compiler,*flags,'-classpath',a.android_jar,'-d',abi,src, HERE.parents[1]/'haptics/DndHaptics.java')
     run(*compiler,*flags,'-classpath',f'{a.android_jar}:{abi}','-d',classes,*sorted(HERE.glob('*.java')))
     for folder in (abi, classes):
         with zipfile.ZipFile(folder.with_suffix('.jar'),'w') as z:
@@ -194,8 +194,8 @@ def build(a):
                 with zipfile.ZipFile(result) as z:
                     out.writestr(name,z.read('classes.dex'))
         manifest = once(base.read('AndroidManifest.xml'),struct.pack('<HBBI',8,0,16,176071791),
-                        struct.pack('<HBBI',8,0,16,176071792))
-        manifest = once(manifest,'18.6.3-asi0.22'.encode('utf-16le'),'18.6.3-asi0.23'.encode('utf-16le'))
+                        struct.pack('<HBBI',8,0,16,176071793))
+        manifest = once(manifest,'18.6.3-asi0.22'.encode('utf-16le'),'18.6.3-asi0.24'.encode('utf-16le'))
         package_update(a,work,base,combined,add_service(manifest),
                        {n:n for n in ('classes2.dex','classes6.dex')},'classes11.dex')
 
