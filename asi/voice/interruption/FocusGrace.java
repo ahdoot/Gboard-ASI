@@ -26,6 +26,8 @@ public final class FocusGrace {
     private static int serial;
     private static FocusGrace session;
     private static AsiVoice chipPress;
+    private static long lastDownTime = -10000;
+    private static float lastDownX, lastDownY;
     private final int number = ++serial;
     private final String marker = UUID.randomUUID().toString();
     private final AsiVoice owner;
@@ -34,9 +36,12 @@ public final class FocusGrace {
     private final int field, type;
     private final DictatedText original;
     private final Journal journal = new Journal();
+    private final FloatingMic floatingMic;
     private DraftWindow window;
     private boolean detached, ended, requested, registered, returning;
     private long deadline;
+    private PowerManager.WakeLock displayLock;
+    private final Runnable renewDisplay = () -> keepDisplayOn();
     private String candidate = "", lastPreview = "", detachedPreview = "";
     private final Runnable expireMic = () -> endCapture();
     private final Runnable expireText = () -> clear();
@@ -63,6 +68,9 @@ public final class FocusGrace {
 
     private FocusGrace(AsiVoice v, ExtractedText initial) {
         owner = v;
+        boolean recentTap = SystemClock.uptimeMillis() - lastDownTime < 1000;
+        floatingMic = new FloatingMic(recentTap ? lastDownX : Float.NaN,
+                recentTap ? lastDownY : Float.NaN);
         original = v.phrase;
         EditorInfo info = v.ime.getCurrentInputEditorInfo();
         originalInfo = new java.lang.ref.WeakReference<>(info);
@@ -97,8 +105,40 @@ public final class FocusGrace {
         if (v.ime.getCurrentInputEditorInfo() == null || !unlocked(v.ime)) return;
         FocusGrace s = new FocusGrace(v, initial);
         session = s;
+        v.ime.registerReceiver(s.screen, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+        s.registered = true;
+        s.keepDisplayOn();
         // Audio capture is already running. Holding the button never arms background listening.
         main.post(() -> { if (session == s && !s.ended && v.touch.press.pointer() < 0) armed(v); });
+    }
+
+    // The keyboard has no foreground Activity and its window disappears during the grace period.
+    // This level permits dimming and never wakes a locked phone. Bound each acquisition so even
+    // a stalled recognizer/IME thread cannot hold the display indefinitely without a renewal.
+    @SuppressWarnings("deprecation")
+    private void keepDisplayOn() {
+        if (session != this || ended || owner.stopping || owner.editor == null || !unlocked(owner.ime)) {
+            releaseDisplay();
+            return;
+        }
+        PowerManager power = owner.ime.getSystemService(PowerManager.class);
+        if (displayLock == null && power.isWakeLockLevelSupported(PowerManager.SCREEN_DIM_WAKE_LOCK)) {
+            displayLock = power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "GboardASI:Dictation");
+            displayLock.setReferenceCounted(false);
+        }
+        if (displayLock == null) {
+            owner.chip.setKeepScreenOn(true);
+            return;
+        }
+        displayLock.acquire(120000L);
+        main.postDelayed(renewDisplay, 60000L);
+    }
+
+    private void releaseDisplay() {
+        main.removeCallbacks(renewDisplay);
+        owner.chip.setKeepScreenOn(false);
+        if (displayLock != null && displayLock.isHeld()) displayLock.release();
+        displayLock = null;
     }
 
     public static void armed(AsiVoice v) {
@@ -106,10 +146,7 @@ public final class FocusGrace {
         if (s == null || s.owner != v || s.requested || v.stopping || s.ended || s.detached
                 || v.held || v.touch.press.pointer() >= 0 || !unlocked(v.ime)) return;
         s.requested = DictationMicService.prepare(v.ime, s.number);
-        if (s.requested && !s.registered) {
-            v.ime.registerReceiver(s.screen, new IntentFilter(Intent.ACTION_SCREEN_OFF));
-            s.registered = true;
-        }
+        if (s.requested) s.floatingMic.watch(v.chip);
     }
 
     static int id() { return session != null && !session.ended && session.requested ? session.number : 0; }
@@ -156,6 +193,7 @@ public final class FocusGrace {
         s.deadline = SystemClock.elapsedRealtime() + GRACE_MS;
         main.postDelayed(s.expireMic, GRACE_MS);
         s.indicate();
+        s.floatingMic.show(ime, s.number);
         return true;
     }
 
@@ -233,6 +271,7 @@ public final class FocusGrace {
             owner.editor = ic;
             owner.phrase = original;
             detached = false;
+            floatingMic.watch(v.chip);
             main.removeCallbacks(expireMic);
             indicate();
         } catch (RuntimeException disconnected) {
@@ -254,6 +293,8 @@ public final class FocusGrace {
         FocusGrace s = session;
         if (s == null || s.owner != v || s.ended) return;
         s.ended = true;
+        s.releaseDisplay();
+        s.floatingMic.close();
         main.removeCallbacks(s.expireMic);
         if (DictationMicService.running != null) DictationMicService.running.remove();
         if (s.detached && s.journal.words.hasText()) main.postDelayed(s.expireText, RECOVERY_MS);
@@ -281,6 +322,7 @@ public final class FocusGrace {
         return s != null && s.detached && s.journal.words.hasText() && v.graceEditable() && unlocked(v.ime);
     }
     public static void decorate(AsiVoice v) {
+        if (v.stopping && session != null && session.owner == v) session.releaseDisplay();
         if (showInsert(v)) {
             v.chip.setText("Insert buffered text");
             v.chip.setContentDescription("Insert buffered text");
@@ -324,6 +366,9 @@ public final class FocusGrace {
     public static boolean touch(MicTouch surface, MotionEvent e) {
         AsiVoice v = surface.voice;
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            lastDownTime = e.getEventTime();
+            lastDownX = e.getRawX();
+            lastDownY = e.getRawY();
             chipPress = null;
             if (!showInsert(v) || !hitChip(v, e)) return false;
             chipPress = v;

@@ -23,6 +23,7 @@ def add_service(data):
         return names.index(name)
 
     permission = string('android.permission.FOREGROUND_SERVICE_MICROPHONE')
+    overlay_permission = string('android.permission.SYSTEM_ALERT_WINDOW')
     service = string('local.gboard.asi.DictationMicService')
     ns = string('http://schemas.android.com/apk/res/android')
     at = 8 + pool_size
@@ -39,6 +40,7 @@ def add_service(data):
                 + b''.join(attributes) + pack('<HHIIIII', 0x103, 16, 24, 0, U, U, idx))
 
     uses = node('uses-permission', [attr(0x1010003, 3, permission)])
+    uses += node('uses-permission', [attr(0x1010003, 3, overlay_permission)])
     svc = node('service', [attr(0x1010003, 3, service), attr(0x1010010, 0x12, 0),
                            attr(0x1010599, 0x11, 0x80)])
     body = bytearray()
