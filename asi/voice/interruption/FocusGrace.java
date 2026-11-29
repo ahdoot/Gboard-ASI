@@ -1,0 +1,345 @@
+package local.gboard.asi;
+
+import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Rect;
+import android.inputmethodservice.InputMethodService;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.text.Annotation;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.inputmethod.*;
+import java.util.UUID;
+
+/** Runs on the IME main thread. Only the recognizer survives a focus transition. */
+public final class FocusGrace {
+    private static final int GRACE_MS = 15000, RECOVERY_MS = 120000;
+    private static final Handler main = new Handler(Looper.getMainLooper());
+    private static int serial;
+    private static FocusGrace session;
+    private static AsiVoice chipPress;
+    private final int number = ++serial;
+    private final String marker = UUID.randomUUID().toString();
+    private final AsiVoice owner;
+    private final String app;
+    private final java.lang.ref.WeakReference<EditorInfo> originalInfo;
+    private final int field, type;
+    private final DictatedText original;
+    private final Journal journal = new Journal();
+    private DraftWindow window;
+    private boolean detached, ended, requested, registered, returning;
+    private long deadline;
+    private String candidate = "", lastPreview = "", detachedPreview = "";
+    private final Runnable expireMic = () -> endCapture();
+    private final Runnable expireText = () -> clear();
+    private final BroadcastReceiver screen = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) { discard(); }
+    };
+
+    private static final class Journal extends DictatedText {
+        final BufferedWords words = new BufferedWords();
+        Journal() { super(null, -1, -1); }
+        private boolean update(String text, boolean complete) {
+            boolean empty = !words.hasText();
+            words.update(text, complete);
+            if (empty && words.hasText() && AsiVoice.visible != null) AsiVoice.visible.graceRefresh();
+            return true;
+        }
+        @Override boolean partial(String s) { return update(s, false); }
+        @Override boolean finish(String s) { return update(s, true); }
+        @Override void keep() {}
+        @Override boolean hasPreview() { return words.hasText(); }
+        @Override boolean ownsPreview(int a, int b) { return false; }
+        @Override boolean acceptsSelection(int a, int b, int c, int d) { return true; }
+    }
+
+    private FocusGrace(AsiVoice v, ExtractedText initial) {
+        owner = v;
+        original = v.phrase;
+        EditorInfo info = v.ime.getCurrentInputEditorInfo();
+        originalInfo = new java.lang.ref.WeakReference<>(info);
+        app = info.packageName;
+        field = info.fieldId;
+        type = info.inputType;
+        if (valid(initial)) {
+            int a = Math.min(initial.selectionStart, initial.selectionEnd);
+            int b = Math.max(initial.selectionStart, initial.selectionEnd);
+            window = new DraftWindow(left(initial, a), right(initial, b),
+                    initial.startOffset + a, a != b);
+        }
+    }
+
+    private static boolean valid(ExtractedText t) {
+        return t != null && t.text != null && t.startOffset >= 0 && t.selectionStart >= 0
+                && t.selectionEnd >= 0 && Math.max(t.selectionStart, t.selectionEnd) <= t.text.length();
+    }
+    private static String left(ExtractedText t, int i) {
+        return t.text.subSequence(Math.max(0, i - DraftWindow.SIZE), i).toString();
+    }
+    private static String right(ExtractedText t, int i) {
+        return t.text.subSequence(i, Math.min(t.text.length(), i + DraftWindow.SIZE)).toString();
+    }
+    private static boolean unlocked(Context c) {
+        return c.getSystemService(PowerManager.class).isInteractive()
+                && !c.getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+
+    public static void started(AsiVoice v, ExtractedText initial) {
+        if (session != null) session.discard();
+        if (v.ime.getCurrentInputEditorInfo() == null || !unlocked(v.ime)) return;
+        FocusGrace s = new FocusGrace(v, initial);
+        session = s;
+        // Audio capture is already running. Holding the button never arms background listening.
+        main.post(() -> { if (session == s && !s.ended && v.touch.press.pointer() < 0) armed(v); });
+    }
+
+    public static void armed(AsiVoice v) {
+        FocusGrace s = session;
+        if (s == null || s.owner != v || s.requested || v.stopping || s.ended || s.detached
+                || v.held || v.touch.press.pointer() >= 0 || !unlocked(v.ime)) return;
+        s.requested = DictationMicService.prepare(v.ime, s.number);
+        if (s.requested && !s.registered) {
+            v.ime.registerReceiver(s.screen, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+            s.registered = true;
+        }
+    }
+
+    static int id() { return session != null && !session.ended && session.requested ? session.number : 0; }
+    static boolean away() { return session != null && session.detached && !session.ended; }
+    static void stop(int id) {
+        if (session != null && session.number == id) session.endCapture();
+    }
+    static void serviceLost() {
+        if (session != null) {
+            session.requested = false;
+            if (session.detached) session.endCapture();
+        }
+    }
+
+    public static void candidate(DictatedText p, String text) {
+        if (session != null && p == session.original) session.candidate = text;
+    }
+    public static CharSequence mark(DictatedText p, String text) {
+        FocusGrace s = session;
+        if (s == null || p != s.original || text.isEmpty()) return text;
+        SpannableString value = new SpannableString(text);
+        value.setSpan(new Annotation("gboard.asi.draft", s.marker), 0, value.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return value;
+    }
+    public static void written(DictatedText p, String raw, boolean complete) {
+        FocusGrace s = session;
+        if (s == null || p != s.original) return;
+        String formatted = complete ? (raw.isEmpty() ? s.lastPreview : s.candidate) : p.preview;
+        if (!formatted.isEmpty() && s.window != null) s.window.wrote(formatted, complete);
+        s.lastPreview = p.preview;
+    }
+
+    public static boolean hidden(InputMethodService ime) {
+        FocusGrace s = session;
+        if (s == null || s.owner.ime != ime || s.ended || s.owner != AsiVoice.visible) return false;
+        if (!unlocked(ime)) { s.discard(); return false; }
+        if (s.detached) return true;
+        if (s.owner.held || s.owner.stopping || s.owner.touch.press.pointer() >= 0
+                || !s.requested || !DictationMicService.allowed(ime)) return false;
+        s.detachedPreview = s.original.preview;
+        s.owner.phrase = s.journal;
+        s.detached = true;
+        s.deadline = SystemClock.elapsedRealtime() + GRACE_MS;
+        main.postDelayed(s.expireMic, GRACE_MS);
+        s.indicate();
+        return true;
+    }
+
+    /** Called after validating the recognizer generation, before touching the current editor. */
+    public static boolean buffering(AsiVoice v) {
+        FocusGrace s = session;
+        if (s == null || s.owner != v || s.ended) return false;
+        if (!s.detached && v.editor != v.ime.getCurrentInputConnection()) hidden(v.ime);
+        if (s.detached && !unlocked(v.ime)) { s.discard(); return false; }
+        if (s.detached && SystemClock.elapsedRealtime() >= s.deadline) { s.endCapture(); return false; }
+        return s.detached;
+    }
+    public static boolean skipSelection(InputMethodService ime) {
+        FocusGrace s = session;
+        return s != null && s.owner.ime == ime && !s.ended && (s.returning || buffering(s.owner));
+    }
+
+    public static void shown(AsiVoice v) {
+        FocusGrace s = session;
+        if (s == null || !s.detached) return;
+        // Both onWindowShown and onStartInputView can fire. Verify against the *current* editor.
+        main.post(() -> {
+            if (session != s || !s.detached || v != AsiVoice.visible || !v.ime.isInputViewShown()) return;
+            if (!unlocked(v.ime)) { s.discard(); return; }
+            if (!v.graceEditable()) {
+                EditorInfo info = v.ime.getCurrentInputEditorInfo();
+                if (info != null && info.inputType != 0) s.discard();
+                return;
+            }
+            if (!s.ended && SystemClock.elapsedRealtime() >= s.deadline) s.endCapture();
+            if (session == s && s.matches(v, false)) s.restore(v);
+            if (AsiVoice.visible == v) v.graceRefresh();
+        });
+    }
+
+    private boolean matches(AsiVoice v, boolean confirmedByUser) {
+        EditorInfo info = v.ime.getCurrentInputEditorInfo();
+        InputConnection ic = v.ime.getCurrentInputConnection();
+        if (ic == null || window == null || info == null || app == null || !app.equals(info.packageName)
+                || field != info.fieldId || type != info.inputType) return false;
+        try {
+            ExtractedTextRequest r = new ExtractedTextRequest();
+            r.hintMaxChars = 512;
+            ExtractedText t = ic.getExtractedText(r, 0);
+            if (!valid(t) || t.selectionStart != t.selectionEnd
+                    || !window.matches(t.startOffset + t.selectionEnd, left(t, t.selectionEnd),
+                                       right(t, t.selectionEnd))) return false;
+            if (confirmedByUser || (ic == original.editor && info == originalInfo.get())) return true;
+            // Messages can reuse a field ID in different conversations. A new connection needs
+            // evidence attached to the actual original draft, even when two drafts read alike.
+            CharSequence preceding = ic.getTextBeforeCursor(DraftWindow.SIZE, InputConnection.GET_TEXT_WITH_STYLES);
+            if (preceding instanceof Spanned) {
+                Spanned spans = (Spanned) preceding;
+                for (Annotation tag : spans.getSpans(0, spans.length(), Annotation.class))
+                    if ("gboard.asi.draft".equals(tag.getKey()) && marker.equals(tag.getValue())) return true;
+            }
+        } catch (RuntimeException disconnected) { return false; }
+        return false;
+    }
+
+    private void restore(AsiVoice v) {
+        if (returning) return;
+        returning = true;
+        InputConnection ic = v.ime.getCurrentInputConnection();
+        original.editor = ic;
+        try {
+            boolean ok = journal.words.replay((text, complete) -> {
+                if (v.ime.getCurrentInputConnection() != ic || !v.graceEditable()) return false;
+                boolean wrote = complete ? original.finish(text) : original.partial(text);
+                if (wrote) detachedPreview = original.preview;
+                return wrote;
+            }, ended);
+            if (!ok) { endCapture(); return; }
+            if (ended) { original.keep(); clear(); return; }
+            owner.editor = ic;
+            owner.phrase = original;
+            detached = false;
+            main.removeCallbacks(expireMic);
+            indicate();
+        } catch (RuntimeException disconnected) {
+            endCapture();
+        } finally {
+            returning = false;
+        }
+    }
+
+    private void indicate() {
+        DictationMicService svc = DictationMicService.running;
+        if (svc != null && requested && !ended) svc.update(number, detached);
+    }
+
+    private void endCapture() {
+        if (session == this && !ended) owner.graceEnd();
+    }
+    public static void ending(AsiVoice v) {
+        FocusGrace s = session;
+        if (s == null || s.owner != v || s.ended) return;
+        s.ended = true;
+        main.removeCallbacks(s.expireMic);
+        if (DictationMicService.running != null) DictationMicService.running.remove();
+        if (s.detached && s.journal.words.hasText()) main.postDelayed(s.expireText, RECOVERY_MS);
+        else s.clear();
+    }
+    private void clear() {
+        if (session != this) return;
+        session = null;
+        main.removeCallbacks(expireMic);
+        main.removeCallbacks(expireText);
+        if (registered) owner.ime.unregisterReceiver(screen);
+        if (AsiVoice.visible != null) AsiVoice.visible.graceRefresh();
+    }
+    private void discard() {
+        endCapture();
+        clear();
+    }
+    public static void destroy(InputMethodService ime) {
+        if (session != null && session.owner.ime == ime) session.discard();
+        AsiVoice.hide(ime);
+    }
+
+    private static boolean showInsert(AsiVoice v) {
+        FocusGrace s = session;
+        return s != null && s.detached && s.journal.words.hasText() && v.graceEditable() && unlocked(v.ime);
+    }
+    public static void decorate(AsiVoice v) {
+        if (showInsert(v)) {
+            v.chip.setText("Insert buffered text");
+            v.chip.setContentDescription("Insert buffered text");
+            v.chip.setVisibility(View.VISIBLE);
+        } else {
+            v.chip.setContentDescription("Stop dictation");
+            if (session != null && session.detached) v.chip.setVisibility(View.GONE);
+        }
+    }
+    public static boolean tapChip(AsiVoice v) {
+        if (!showInsert(v)) return false;
+        FocusGrace s = session;
+        s.endCapture();
+        if (session != s) return true;
+        if (s.matches(v, true)) { s.restore(v); return true; }
+        InputConnection ic = v.ime.getCurrentInputConnection();
+        DictatedText target = new DictatedText(ic, -1, -1);
+        try {
+            boolean inserted = s.journal.words.replay((text, complete) -> {
+                if (v.ime.getCurrentInputConnection() != ic || !v.graceEditable()) return false;
+                String words = SpokenPunctuation.format(text);
+                String preview = s.detachedPreview.trim();
+                boolean existingPrefix = false;
+                if (!preview.isEmpty() && words.startsWith(preview)) {
+                    CharSequence left = ic.getTextBeforeCursor(preview.length(), 0);
+                    existingPrefix = left != null && preview.contentEquals(left);
+                }
+                // Preserve mid-word revisions (e.g. "pack" -> "packing") and punctuation.
+                String suffix = existingPrefix ? words.substring(preview.length()) : "";
+                if (existingPrefix && !suffix.isEmpty() && !ic.finishComposingText()) return false;
+                boolean wrote = existingPrefix ? suffix.isEmpty() || ic.commitText(suffix, 1)
+                        : target.finish(words);
+                if (wrote) s.detachedPreview = "";
+                return wrote;
+            }, true);
+            if (inserted) s.clear();
+        } catch (RuntimeException disconnected) { /* Preserve unconsumed words for another tap. */ }
+        v.graceRefresh();
+        return true;
+    }
+    public static boolean touch(MicTouch surface, MotionEvent e) {
+        AsiVoice v = surface.voice;
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            chipPress = null;
+            if (!showInsert(v) || !hitChip(v, e)) return false;
+            chipPress = v;
+        }
+        if (chipPress != v) return false;
+        if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+            chipPress = null;
+            if (hitChip(v, e)) tapChip(v);
+        } else if (e.getActionMasked() == MotionEvent.ACTION_CANCEL) chipPress = null;
+        return true;
+    }
+    private static boolean hitChip(AsiVoice v, MotionEvent e) {
+        Rect area = new Rect();
+        if (!v.chip.isShown() || !v.chip.getLocalVisibleRect(area)) return false;
+        int[] xy = new int[2];
+        v.chip.getLocationOnScreen(xy);
+        return area.contains((int)e.getRawX() - xy[0], (int)e.getRawY() - xy[1]);
+    }
+}
