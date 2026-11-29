@@ -31,7 +31,7 @@ public final class FocusGrace {
     private final int number = ++serial;
     private final String marker = UUID.randomUUID().toString();
     private final AsiVoice owner;
-    private final String app;
+    private final OriginApp origin;
     private final java.lang.ref.WeakReference<EditorInfo> originalInfo;
     private final int field, type;
     private final DictatedText original;
@@ -39,6 +39,7 @@ public final class FocusGrace {
     private final FloatingMic floatingMic;
     private DraftWindow window;
     private boolean detached, ended, requested, registered, returning;
+    private boolean returnRequested;
     private long deadline;
     private PowerManager.WakeLock displayLock;
     private final Runnable renewDisplay = () -> keepDisplayOn();
@@ -76,7 +77,7 @@ public final class FocusGrace {
         original = v.phrase;
         EditorInfo info = v.ime.getCurrentInputEditorInfo();
         originalInfo = new java.lang.ref.WeakReference<>(info);
-        app = info.packageName;
+        origin = new OriginApp(v.ime, info.packageName);
         field = info.fieldId;
         type = info.inputType;
         if (valid(initial)) {
@@ -156,6 +157,27 @@ public final class FocusGrace {
     static void stop(int id) {
         if (session != null && session.number == id) session.endCapture();
     }
+    static void floatingTap(int id, int displayId) {
+        FocusGrace s = session;
+        if (s == null || s.number != id || !s.detached || s.ended || !s.requested) return;
+        if (!unlocked(s.owner.ime)) { s.discard(); return; }
+        long now = SystemClock.elapsedRealtime();
+        if (s.returnRequested || now >= s.deadline) { s.endCapture(); return; }
+        s.returnRequested = true;
+        if (s.origin.open(s.owner.ime, displayId)) {
+            // A tap at the end of the grace period still has time for the app switch.
+            long handoff = now + 3000L;
+            if (session == s && s.detached && !s.ended && s.deadline < handoff) {
+                s.deadline = handoff;
+                main.removeCallbacks(s.expireMic);
+                main.postDelayed(s.expireMic, Math.max(0L, handoff - SystemClock.elapsedRealtime()));
+            }
+        } else {
+            android.widget.Toast.makeText(s.owner.ime, "Open the original app manually. Tap the mic again to stop.",
+                    android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
     static void serviceLost() {
         if (session != null) {
             session.requested = false;
@@ -197,6 +219,7 @@ public final class FocusGrace {
         s.observeClearedDraft(s.owner);
         s.owner.phrase = s.journal;
         s.detached = true;
+        s.returnRequested = false;
         s.deadline = SystemClock.elapsedRealtime() + GRACE_MS;
         main.postDelayed(s.expireMic, GRACE_MS);
         s.indicate();
@@ -251,7 +274,7 @@ public final class FocusGrace {
         if (!detachedPreview.isEmpty() || lastCommitted.isEmpty() || !journal.words.needsResetCheck()) return;
         EditorInfo info = v.ime.getCurrentInputEditorInfo();
         InputConnection ic = v.ime.getCurrentInputConnection();
-        if (ic == null || info == null || app == null || !app.equals(info.packageName)
+        if (ic == null || info == null || origin.packageName == null || !origin.packageName.equals(info.packageName)
                 || field != info.fieldId || type != info.inputType) return;
         try {
             ExtractedTextRequest r = new ExtractedTextRequest();
@@ -267,7 +290,7 @@ public final class FocusGrace {
     private boolean matches(AsiVoice v, boolean confirmedByUser) {
         EditorInfo info = v.ime.getCurrentInputEditorInfo();
         InputConnection ic = v.ime.getCurrentInputConnection();
-        if (ic == null || window == null || info == null || app == null || !app.equals(info.packageName)
+        if (ic == null || window == null || info == null || origin.packageName == null || !origin.packageName.equals(info.packageName)
                 || field != info.fieldId || type != info.inputType) return false;
         try {
             ExtractedTextRequest r = new ExtractedTextRequest();
