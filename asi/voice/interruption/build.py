@@ -194,8 +194,8 @@ def build(a):
                 with zipfile.ZipFile(result) as z:
                     out.writestr(name,z.read('classes.dex'))
         manifest = once(base.read('AndroidManifest.xml'),struct.pack('<HBBI',8,0,16,176071791),
-                        struct.pack('<HBBI',8,0,16,176071793))
-        manifest = once(manifest,'18.6.3-asi0.22'.encode('utf-16le'),'18.6.3-asi0.24'.encode('utf-16le'))
+                        struct.pack('<HBBI',8,0,16,176071794))
+        manifest = once(manifest,'18.6.3-asi0.22'.encode('utf-16le'),'18.6.3-asi0.25'.encode('utf-16le'))
         package_update(a,work,base,combined,add_service(manifest),
                        {n:n for n in ('classes2.dex','classes6.dex')},'classes11.dex')
 

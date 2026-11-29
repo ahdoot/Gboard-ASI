@@ -42,20 +42,22 @@ public final class FocusGrace {
     private long deadline;
     private PowerManager.WakeLock displayLock;
     private final Runnable renewDisplay = () -> keepDisplayOn();
-    private String candidate = "", lastPreview = "", detachedPreview = "";
+    private String candidate = "", lastPreview = "", lastCommitted = "", detachedPreview = "";
     private final Runnable expireMic = () -> endCapture();
     private final Runnable expireText = () -> clear();
     private final BroadcastReceiver screen = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) { discard(); }
     };
 
-    private static final class Journal extends DictatedText {
+    private final class Journal extends DictatedText {
         final BufferedWords words = new BufferedWords();
         Journal() { super(null, -1, -1); }
         private boolean update(String text, boolean complete) {
-            boolean empty = !words.hasText();
+            if (!words.hasText() && !text.isEmpty() && AsiVoice.visible != null)
+                observeClearedDraft(AsiVoice.visible);
+            boolean offered = words.hasRecovery();
             words.update(text, complete);
-            if (empty && words.hasText() && AsiVoice.visible != null) AsiVoice.visible.graceRefresh();
+            if (offered != words.hasRecovery() && AsiVoice.visible != null) AsiVoice.visible.graceRefresh();
             return true;
         }
         @Override boolean partial(String s) { return update(s, false); }
@@ -176,7 +178,10 @@ public final class FocusGrace {
         FocusGrace s = session;
         if (s == null || p != s.original) return;
         String formatted = complete ? (raw.isEmpty() ? s.lastPreview : s.candidate) : p.preview;
-        if (!formatted.isEmpty() && s.window != null) s.window.wrote(formatted, complete);
+        if (!formatted.isEmpty()) {
+            if (s.window != null) s.window.wrote(formatted, complete);
+            if (complete) s.lastCommitted = formatted;
+        }
         s.lastPreview = p.preview;
     }
 
@@ -188,6 +193,8 @@ public final class FocusGrace {
         if (s.owner.held || s.owner.stopping || s.owner.touch.press.pointer() >= 0
                 || !s.requested || !DictationMicService.allowed(ime)) return false;
         s.detachedPreview = s.original.preview;
+        s.journal.words.interrupted(s.detachedPreview);
+        s.observeClearedDraft(s.owner);
         s.owner.phrase = s.journal;
         s.detached = true;
         s.deadline = SystemClock.elapsedRealtime() + GRACE_MS;
@@ -208,7 +215,15 @@ public final class FocusGrace {
     }
     public static boolean skipSelection(InputMethodService ime) {
         FocusGrace s = session;
-        return s != null && s.owner.ime == ime && !s.ended && (s.returning || buffering(s.owner));
+        if (s == null || s.owner.ime != ime || s.ended) return false;
+        if (s.returning) return true;
+        if (!buffering(s.owner)) return false;
+        // Some messaging apps clear the composer in place without another onStartInputView.
+        if (s.journal.words.needsResetCheck() && s.journal.words.hasRecovery()) {
+            s.observeClearedDraft(s.owner);
+            if (!s.journal.words.hasRecovery()) s.owner.graceRefresh();
+        }
+        return true;
     }
 
     public static void shown(AsiVoice v) {
@@ -224,9 +239,29 @@ public final class FocusGrace {
                 return;
             }
             if (!s.ended && SystemClock.elapsedRealtime() >= s.deadline) s.endCapture();
-            if (session == s && s.matches(v, false)) s.restore(v);
+            if (session == s) {
+                s.observeClearedDraft(v);
+                if (s.matches(v, false)) s.restore(v);
+            }
             if (AsiVoice.visible == v) v.graceRefresh();
         });
+    }
+
+    private void observeClearedDraft(AsiVoice v) {
+        if (!detachedPreview.isEmpty() || lastCommitted.isEmpty() || !journal.words.needsResetCheck()) return;
+        EditorInfo info = v.ime.getCurrentInputEditorInfo();
+        InputConnection ic = v.ime.getCurrentInputConnection();
+        if (ic == null || info == null || app == null || !app.equals(info.packageName)
+                || field != info.fieldId || type != info.inputType) return;
+        try {
+            ExtractedTextRequest r = new ExtractedTextRequest();
+            r.hintMaxChars = 64;
+            ExtractedText t = ic.getExtractedText(r, 0);
+            if (valid(t) && t.startOffset == 0 && t.selectionStart == 0
+                    && t.selectionEnd == 0 && t.text.length() == 0) {
+                journal.words.composerCleared(lastCommitted);
+            }
+        } catch (RuntimeException disconnected) { /* A disconnected editor cannot confirm a reset. */ }
     }
 
     private boolean matches(AsiVoice v, boolean confirmedByUser) {
@@ -297,7 +332,7 @@ public final class FocusGrace {
         s.floatingMic.close();
         main.removeCallbacks(s.expireMic);
         if (DictationMicService.running != null) DictationMicService.running.remove();
-        if (s.detached && s.journal.words.hasText()) main.postDelayed(s.expireText, RECOVERY_MS);
+        if (s.detached && s.journal.words.hasRecovery()) main.postDelayed(s.expireText, RECOVERY_MS);
         else s.clear();
     }
     private void clear() {
@@ -319,7 +354,7 @@ public final class FocusGrace {
 
     private static boolean showInsert(AsiVoice v) {
         FocusGrace s = session;
-        return s != null && s.detached && s.journal.words.hasText() && v.graceEditable() && unlocked(v.ime);
+        return s != null && s.detached && s.journal.words.hasRecovery() && v.graceEditable() && unlocked(v.ime);
     }
     public static void decorate(AsiVoice v) {
         if (v.stopping && session != null && session.owner == v) session.releaseDisplay();
@@ -333,20 +368,24 @@ public final class FocusGrace {
         }
     }
     public static boolean tapChip(AsiVoice v) {
-        if (!showInsert(v)) return false;
         FocusGrace s = session;
+        if (!showInsert(v)) return false;
+        s.observeClearedDraft(v);
+        if (!showInsert(v)) {
+            v.graceRefresh();
+            return true;
+        }
         s.endCapture();
         if (session != s) return true;
         if (s.matches(v, true)) { s.restore(v); return true; }
         InputConnection ic = v.ime.getCurrentInputConnection();
         DictatedText target = new DictatedText(ic, -1, -1);
         try {
-            boolean inserted = s.journal.words.replay((text, complete) -> {
+            boolean inserted = s.journal.words.recover((words, undelivered, continuingPreview) -> {
                 if (v.ime.getCurrentInputConnection() != ic || !v.graceEditable()) return false;
-                String words = SpokenPunctuation.format(text);
                 String preview = s.detachedPreview.trim();
                 boolean existingPrefix = false;
-                if (!preview.isEmpty() && words.startsWith(preview)) {
+                if (continuingPreview && !preview.isEmpty() && words.startsWith(preview)) {
                     CharSequence left = ic.getTextBeforeCursor(preview.length(), 0);
                     existingPrefix = left != null && preview.contentEquals(left);
                 }
@@ -354,10 +393,10 @@ public final class FocusGrace {
                 String suffix = existingPrefix ? words.substring(preview.length()) : "";
                 if (existingPrefix && !suffix.isEmpty() && !ic.finishComposingText()) return false;
                 boolean wrote = existingPrefix ? suffix.isEmpty() || ic.commitText(suffix, 1)
-                        : target.finish(words);
+                        : target.finish(undelivered);
                 if (wrote) s.detachedPreview = "";
                 return wrote;
-            }, true);
+            });
             if (inserted) s.clear();
         } catch (RuntimeException disconnected) { /* Preserve unconsumed words for another tap. */ }
         v.graceRefresh();
