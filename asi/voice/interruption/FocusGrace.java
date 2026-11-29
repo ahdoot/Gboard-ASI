@@ -59,6 +59,7 @@ public final class FocusGrace {
                 observeClearedDraft(AsiVoice.visible);
             boolean offered = words.hasRecovery();
             words.update(text, complete);
+            floatingMic.heard(text);
             if (offered != words.hasRecovery() && AsiVoice.visible != null) AsiVoice.visible.graceRefresh();
             return true;
         }
@@ -229,7 +230,8 @@ public final class FocusGrace {
         s.deadline = SystemClock.elapsedRealtime() + GRACE_MS;
         main.postDelayed(s.expireMic, GRACE_MS);
         s.indicate();
-        s.floatingMic.show(ime, s.number);
+        s.floatingMic.show(ime, s.number, s.owner.chip,
+                s.detachedPreview.isEmpty() ? s.lastCommitted : s.detachedPreview);
         return true;
     }
 
@@ -396,6 +398,9 @@ public final class FocusGrace {
         return s != null && s.detached && s.journal.words.hasRecovery() && v.graceEditable() && unlocked(v.ime);
     }
     public static void decorate(AsiVoice v) {
+        // refresh() has just written the recognizer's real status, before the recovery action below.
+        if (session != null && session.owner == v && session.detached && !session.ended && !v.stopping)
+            session.floatingMic.status(v.chip.getText());
         if (v.stopping && session != null && session.owner == v) session.releaseDisplay();
         if (showInsert(v)) {
             v.chip.setText("Insert buffered text");
