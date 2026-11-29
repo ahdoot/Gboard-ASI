@@ -5,6 +5,15 @@ U = 0xffffffff
 
 
 def add_service(data):
+    return _extend_manifest(data, ['android.permission.FOREGROUND_SERVICE_MICROPHONE',
+                                   'android.permission.SYSTEM_ALERT_WINDOW'], add_microphone=True)
+
+
+def add_recents_permission(data):
+    return _extend_manifest(data, ['android.permission.REORDER_TASKS'], add_microphone=False)
+
+
+def _extend_manifest(data, permissions, add_microphone):
     pack = struct.pack
     pool_size, count, styles, flags, start, style_start = struct.unpack_from('<6I', data, 12)
     assert (styles, flags, style_start) == (0, 0, 0)
@@ -22,9 +31,6 @@ def add_service(data):
             names.append(name)
         return names.index(name)
 
-    permission = string('android.permission.FOREGROUND_SERVICE_MICROPHONE')
-    overlay_permission = string('android.permission.SYSTEM_ALERT_WINDOW')
-    service = string('local.gboard.asi.DictationMicService')
     ns = string('http://schemas.android.com/apk/res/android')
     at = 8 + pool_size
     kind, header, size = struct.unpack_from('<HHI', data, at)
@@ -39,10 +45,12 @@ def add_service(data):
         return (pack('<HHIIIII6H', 0x102, 16, 36 + 20*n, 0, U, U, idx, 20, 20, n, 0, 0, 0)
                 + b''.join(attributes) + pack('<HHIIIII', 0x103, 16, 24, 0, U, U, idx))
 
-    uses = node('uses-permission', [attr(0x1010003, 3, permission)])
-    uses += node('uses-permission', [attr(0x1010003, 3, overlay_permission)])
-    svc = node('service', [attr(0x1010003, 3, service), attr(0x1010010, 0x12, 0),
-                           attr(0x1010599, 0x11, 0x80)])
+    uses = b''.join(node('uses-permission', [attr(0x1010003, 3, string(p))]) for p in permissions)
+    svc = b''
+    if add_microphone:
+        service = string('local.gboard.asi.DictationMicService')
+        svc = node('service', [attr(0x1010003, 3, service), attr(0x1010010, 0x12, 0),
+                               attr(0x1010599, 0x11, 0x80)])
     body = bytearray()
     hits = []
     while at < len(data):
