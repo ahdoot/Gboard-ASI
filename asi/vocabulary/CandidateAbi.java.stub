@@ -1,0 +1,24 @@
+// Host descriptors for compiling against Gboard 18.6.3. Never included in the DEX.
+final class oqg {
+    public CharSequence a;
+    public oqf e;
+    public Object m;
+}
+final class oqf { public static oqf b; }
+final class oqd {
+    public CharSequence a;
+    public Object m;
+    public oqg a() { throw new AssertionError(); }
+}
+interface oqw { oxh gc(int before, int after, int flags); }
+final class oxh {
+    public int e;
+    public int b() { throw new AssertionError(); }
+    public boolean o() { throw new AssertionError(); }
+    public CharSequence n() { throw new AssertionError(); }
+    public CharSequence m() { throw new AssertionError(); }
+}
+final class pvx {
+    public pvx(int before, int after, CharSequence term, boolean forward, int reason,
+               boolean autoSpace, boolean convert) {}
+}
