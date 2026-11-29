@@ -1,0 +1,33 @@
+package local.gboard.asi;
+import android.inputmethodservice.InputMethodService;
+import android.widget.TextView;
+import android.view.inputmethod.InputConnection;
+
+// Compile-only declarations of the signed host. No stub classes are packaged.
+class AsiVoice {
+    static AsiVoice visible;
+    InputMethodService ime;
+    TextView chip;
+    InputConnection editor;
+    DictatedText phrase;
+    MicTouch touch;
+    boolean held, stopping;
+    native void graceEnd();
+    native void graceRefresh();
+    native boolean graceEditable();
+    static native void hide(InputMethodService ime);
+}
+class MicTouch { MicPress press; AsiVoice voice; }
+class MicPress { native int pointer(); }
+class SpokenPunctuation { static native String format(String words); }
+class DictatedText {
+    InputConnection editor;
+    String preview;
+    DictatedText(InputConnection editor, int a, int b) {}
+    native boolean partial(String text);
+    native boolean finish(String text);
+    native void keep();
+    native boolean hasPreview();
+    native boolean acceptsSelection(int a, int b, int c, int d);
+    native boolean ownsPreview(int a, int b);
+}
