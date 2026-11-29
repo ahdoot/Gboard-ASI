@@ -18,6 +18,7 @@ import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.widget.ImageButton;
+import android.widget.TextView;
 import local.gboard.asi.haptics.DndHaptics;
 
 /** Mirrors the actual toolbar key while the recognizer is detached from its editor. */
@@ -32,6 +33,7 @@ final class FloatingMic implements ViewTreeObserver.OnGlobalLayoutListener {
     private int themeMode, keyWidth, keyHeight;
     private WindowManager windows;
     private ImageButton button;
+    private FloatingCaption caption;
     private final float tapX, tapY;
 
     FloatingMic(float tapX, float tapY) {
@@ -129,7 +131,7 @@ final class FloatingMic implements ViewTreeObserver.OnGlobalLayoutListener {
         source = null;
     }
 
-    void show(Context ime, int session) {
+    void show(Context ime, int session, TextView chip, String initialWords) {
         unwatch(); // The IME can now animate off screen. Keep the last real keyboard position.
         if (button != null || face == null || display == null || !display.isValid()
                 || !Settings.canDrawOverlays(ime)) return;
@@ -171,24 +173,61 @@ final class FloatingMic implements ViewTreeObserver.OnGlobalLayoutListener {
             p.x = screen.left;
             p.y = screen.top;
             p.setTitle("Gboard ASI listening microphone");
+            Rect bounds = new Rect();
             if (Build.VERSION.SDK_INT >= 30) {
                 p.setFitInsetsTypes(0);
                 p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-                Rect bounds = wm.getMaximumWindowMetrics().getBounds();
+                bounds.set(wm.getMaximumWindowMetrics().getBounds());
                 p.x -= bounds.left;
                 p.y -= bounds.top;
+            } else {
+                android.graphics.Point size = new android.graphics.Point();
+                display.getRealSize(size);
+                bounds.set(0, 0, size.x, size.y);
             }
             wm.addView(mic, p);
             windows = wm;
             button = mic;
+            showCaption(context, chip, initialWords, session, p, bounds);
         } catch (RuntimeException unavailable) {
             // Permission revocation, display removal, or window policy: the existing Stop notification stays live.
             close();
         }
     }
 
+    private void showCaption(Context context, TextView chip, String initialWords, int session,
+                             WindowManager.LayoutParams micParams, Rect bounds) {
+        try {
+            FloatingCaption label = new FloatingCaption(context, chip, initialWords);
+            WindowManager.LayoutParams p = new WindowManager.LayoutParams();
+            p.copyFrom(micParams);
+            label.place(p, bounds, screen, chip.getHeight());
+            label.setOnClickListener(view -> {
+                if (caption == view && FocusGrace.id() == session && FocusGrace.away()) FocusGrace.stop(session);
+            });
+            windows.addView(label, p);
+            caption = label;
+        } catch (RuntimeException unavailable) {
+            // The microphone remains usable if window policy rejects the caption.
+        }
+    }
+
+    void status(CharSequence text) {
+        if (caption != null) caption.status(text);
+    }
+
+    void heard(String text) {
+        if (caption != null) caption.heard(text);
+    }
+
     void close() {
         unwatch();
+        FloatingCaption oldCaption = caption;
+        caption = null;
+        if (oldCaption != null) {
+            try { windows.removeViewImmediate(oldCaption); }
+            catch (IllegalArgumentException removed) { /* Display already removed. */ }
+        }
         ImageButton old = button;
         button = null;
         if (old != null) {
