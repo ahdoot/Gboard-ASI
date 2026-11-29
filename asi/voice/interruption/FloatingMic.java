@@ -155,10 +155,11 @@ final class FloatingMic implements ViewTreeObserver.OnGlobalLayoutListener {
                     DndHaptics.feedback(view, HapticFeedbackConstants.KEYBOARD_TAP);
                 return false;
             });
-            mic.setContentDescription("Microphone listening. Tap to stop dictation.");
+            mic.setContentDescription("Microphone listening. Tap to return to the app where you started dictating.");
             mic.setOnClickListener(view -> {
                 if (button == view && FocusGrace.id() == session && FocusGrace.away()) {
-                    FocusGrace.stop(session);
+                    mic.setContentDescription("Microphone listening. Tap to stop dictation.");
+                    FocusGrace.floatingTap(session, display.getDisplayId());
                 }
             });
             WindowManager.LayoutParams p = new WindowManager.LayoutParams(screen.width(), screen.height(),
