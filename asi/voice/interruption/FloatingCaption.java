@@ -12,6 +12,7 @@ import android.widget.TextView;
 /** A compact copy of the keyboard's blue chip, anchored to the detached microphone. */
 final class FloatingCaption extends TextView {
     private String status = "", words = "";
+    private boolean returnRequested;
 
     FloatingCaption(Context context, TextView chip, String initialWords) {
         super(context);
@@ -32,6 +33,9 @@ final class FloatingCaption extends TextView {
 
     void status(CharSequence value) {
         String next = TextUtils.isEmpty(value) ? "Listening" : value.toString();
+        // The keyboard chip's trailing Stop describes a different tap while detached.
+        if (next.endsWith(" · Stop")) next = next.substring(0, next.length() - " · Stop".length());
+        if (next.equals("Stop")) next = "Listening";
         if (status.equals(next)) return;
         status = next;
         render();
@@ -45,9 +49,15 @@ final class FloatingCaption extends TextView {
         render();
     }
 
+    void returnRequested() {
+        returnRequested = true;
+        render();
+    }
+
     private void render() {
-        // Long utterances elide at the start so the newest words and Stop stay visible.
-        setText(words.isEmpty() ? status : words + "  ·  " + status);
+        // Long utterances elide at the start, keeping the newest words and current action visible.
+        String label = status + (returnRequested ? " · Stop" : " · Return");
+        setText(words.isEmpty() ? label : words + "  ·  " + label);
     }
 
     void place(WindowManager.LayoutParams p, Rect bounds, Rect mic, int chipHeight) {

@@ -158,12 +158,11 @@ final class FloatingMic implements ViewTreeObserver.OnGlobalLayoutListener {
                 return false;
             });
             mic.setContentDescription("Microphone listening. Tap to return to your original screen.");
-            mic.setOnClickListener(view -> {
-                if (button == view && FocusGrace.id() == session && FocusGrace.away()) {
-                    mic.setContentDescription("Microphone listening. Tap to stop dictation.");
-                    FocusGrace.floatingTap(session);
-                }
-            });
+            View.OnClickListener tap = view -> {
+                if ((view != button && view != caption) || FocusGrace.id() != session || !FocusGrace.away()) return;
+                FocusGrace.floatingTap(session);
+            };
+            mic.setOnClickListener(tap);
             WindowManager.LayoutParams p = new WindowManager.LayoutParams(screen.width(), screen.height(),
                     type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                     | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -188,28 +187,31 @@ final class FloatingMic implements ViewTreeObserver.OnGlobalLayoutListener {
             wm.addView(mic, p);
             windows = wm;
             button = mic;
-            showCaption(context, chip, initialWords, session, p, bounds);
+            showCaption(context, chip, initialWords, tap, p, bounds);
         } catch (RuntimeException unavailable) {
             // Permission revocation, display removal, or window policy: the existing Stop notification stays live.
             close();
         }
     }
 
-    private void showCaption(Context context, TextView chip, String initialWords, int session,
+    private void showCaption(Context context, TextView chip, String initialWords, View.OnClickListener tap,
                              WindowManager.LayoutParams micParams, Rect bounds) {
         try {
             FloatingCaption label = new FloatingCaption(context, chip, initialWords);
             WindowManager.LayoutParams p = new WindowManager.LayoutParams();
             p.copyFrom(micParams);
             label.place(p, bounds, screen, chip.getHeight());
-            label.setOnClickListener(view -> {
-                if (caption == view && FocusGrace.id() == session && FocusGrace.away()) FocusGrace.stop(session);
-            });
+            label.setOnClickListener(tap);
             windows.addView(label, p);
             caption = label;
         } catch (RuntimeException unavailable) {
             // The microphone remains usable if window policy rejects the caption.
         }
+    }
+
+    void returnRequested() {
+        if (button != null) button.setContentDescription("Microphone listening. Tap to stop dictation.");
+        if (caption != null) caption.returnRequested();
     }
 
     void status(CharSequence text) {
