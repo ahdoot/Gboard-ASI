@@ -169,6 +169,7 @@ public final class FocusGrace {
         long now = SystemClock.elapsedRealtime();
         if (s.returnRequested || now >= s.deadline) { s.endCapture(); return; }
         s.returnRequested = true;
+        s.floatingMic.returnRequested();
         if (s.origin.resume(s.owner.ime)) {
             // Android can silently ignore a request if the user has since dismissed the task.
             main.postDelayed(s.returnHint, 1500L);
@@ -351,7 +352,7 @@ public final class FocusGrace {
     private void hintOriginalField() {
         if (session != this || !detached || !returnRequested || ended || !unlocked(owner.ime)) return;
         android.widget.Toast.makeText(owner.ime,
-                "Return to your original text field, or tap the mic again to stop.",
+                "Return to your original text field, or tap the ribbon or mic again to stop.",
                 android.widget.Toast.LENGTH_SHORT).show();
     }
 
