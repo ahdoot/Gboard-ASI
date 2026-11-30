@@ -108,17 +108,29 @@ def terms_source(path):
     return "final class ApprovedTerms {\n    static final String[] WORDS = {\n        " + quoted + "\n    };\n}\n"
 
 
-def compile_vocabulary(a, work):
+def pinned_source(terms):
+    quoted = ", ".join(json.dumps(t) for t in terms)
+    return "final class PinnedTerms { static final String[] WORDS = {" + quoted + "}; }\n"
+
+
+def compile_vocabulary(a, work, pinned=(), preserve_terms=False):
     classes = work / "classes"
     classes.mkdir()
-    (work / "ApprovedTerms.java").write_text(terms_source(a.vocabulary))
+    # When updating an installed vocabulary, only compile against its ABI. Keep the
+    # original private class from the signed base in the final DEX.
+    terms = "final class ApprovedTerms { static String[] WORDS; }" if preserve_terms else terms_source(a.vocabulary)
+    (work / "ApprovedTerms.java").write_text(terms)
+    (work / "PinnedTerms.java").write_text(pinned_source(pinned))
     shutil.copyfile(HERE / "CandidateAbi.java.stub", work / "CandidateAbi.java")
     compiler = ["java", "-jar", a.ecj] if a.ecj else ["javac"]
     run(*compiler, "-source", "8", "-target", "8", "-proc:none", "-classpath", a.android_jar,
-        "-d", classes, HERE / "AsiVocabulary.java", work / "ApprovedTerms.java", work / "CandidateAbi.java")
+        "-d", classes, HERE / "AsiVocabulary.java", work / "ApprovedTerms.java", work / "PinnedTerms.java", work / "CandidateAbi.java")
     jar = work / "vocabulary.jar"
     with zipfile.ZipFile(jar, "w") as archive:
-        for item in sorted(classes.glob("AsiVocabulary*.class")) + [classes / "ApprovedTerms.class"]:
+        items = sorted(classes.glob("AsiVocabulary*.class")) + [classes / "PinnedTerms.class"]
+        if not preserve_terms:
+            items.append(classes / "ApprovedTerms.class")
+        for item in items:
             archive.write(item, item.name)
     run(a.tools / "d8", "--min-api", "29", "--lib", a.android_jar, "--classpath", classes,
         "--output", work, jar)

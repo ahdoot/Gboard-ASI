@@ -1,16 +1,16 @@
 // Host descriptors for compiling against Gboard 18.6.3. Never included in the DEX.
 final class oqg {
-    public CharSequence a;
+    public int l; public CharSequence a;
     public oqf e;
     public Object m;
 }
 final class oqf { public static oqf b; }
 final class oqd {
-    public CharSequence a;
+    public int l; public CharSequence a;
     public Object m;
     public oqg a() { throw new AssertionError(); }
 }
-interface oqw { oxh gc(int before, int after, int flags); }
+interface oqw { void a(java.util.List<oqg> picks, oqg highlighted, boolean more); oxh gc(int before, int after, int flags); }
 final class oxh {
     public int e;
     public int b() { throw new AssertionError(); }
