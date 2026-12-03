@@ -11,12 +11,12 @@ def run(*args):
     subprocess.run(list(map(str, args)), check=True)
 
 
-def compile_bridge(a, work, source):
+def compile_bridge(a, work, source, *companions):
     classes = work / "classes"
     classes.mkdir()
     compiler = ["java", "-jar", a.ecj] if a.ecj else ["javac"]
     run(*compiler, "-source", "8", "-target", "8", "-proc:none", "-classpath", a.android_jar,
-        "-d", classes, source)
+        "-d", classes, source, *companions)
     jar = work / "bridge.jar"
     with zipfile.ZipFile(jar, "w") as z:
         for item in classes.rglob("*.class"):
