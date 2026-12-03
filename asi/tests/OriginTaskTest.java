@@ -9,10 +9,21 @@ public final class OriginTaskTest {
         return OriginApp.focusedTask(new BufferedReader(new StringReader(dump)), display, user, "example.editor");
     }
 
+    private static String window(String dump) throws IOException {
+        return OriginApp.readFocus(new BufferedReader(new StringReader(dump)), 0, 0, "example.editor").window;
+    }
+
     public static void main(String[] args) throws Exception {
         String primary = "  Display: mDisplayId=0\n mFocusedApp=ActivityRecord{123 u0 example.editor/.Draft t33}\n";
         String secondary = "  Display: mDisplayId=4 (organized)\n"
                 + " mFocusedApp=ActivityRecord{456 u10 example.editor/.Draft t1000081 d4}\n";
+        String originWindow = " mCurrentFocus=Window{a123 u0 example.editor/.Draft}\n";
+        assert "a123".equals(window(primary + originWindow + secondary));
+        assert window(primary + originWindow.replace("example.editor/", "calendar.alert/")) == null;
+        assert window(primary + originWindow.replace("u0", "u10")) == null;
+        assert window(primary + " mCurrentFocus=null\n") == null;
+        assert window(primary + originWindow + " mTopFocusedDisplayId=4\n") == null;
+        assert window(primary + secondary + originWindow) == null;
         assert task(primary + secondary, 0, 0) == 33;
         assert task(primary + secondary, 4, 10) == 1000081;
         assert task(primary + secondary, 4, 0) == -1;

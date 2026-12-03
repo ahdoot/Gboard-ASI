@@ -24,7 +24,7 @@ public final class FocusGrace {
     private static final int GRACE_MS = 15000, RECOVERY_MS = 120000;
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static int serial;
-    private static FocusGrace session;
+    private static volatile FocusGrace session;
     private static AsiVoice chipPress;
     private static long lastDownTime = -10000;
     private static float lastDownX, lastDownY;
@@ -34,6 +34,12 @@ public final class FocusGrace {
     private final OriginApp origin;
     private final java.lang.ref.WeakReference<EditorInfo> originalInfo;
     private final int field, type;
+    private final boolean chat;
+    private boolean delivered, submitted, foreignEditor;
+    private int detachGeneration;
+    private long detachedAt;
+    private final Runnable resetCheck = () -> checkReset();
+    private final Runnable missingCheck = () -> checkMissingEditor();
     private final DictatedText original;
     private final Journal journal = new Journal();
     private final FloatingMic floatingMic;
@@ -82,6 +88,7 @@ public final class FocusGrace {
         origin = new OriginApp(v.ime, info.packageName);
         field = info.fieldId;
         type = info.inputType;
+        chat = SubmittedDraft.messageComposer(info);
         if (valid(initial)) {
             int a = Math.min(initial.selectionStart, initial.selectionEnd);
             int b = Math.max(initial.selectionStart, initial.selectionEnd);
@@ -208,17 +215,111 @@ public final class FocusGrace {
         if (s == null || p != s.original) return;
         String formatted = complete ? (raw.isEmpty() ? s.lastPreview : s.candidate) : p.preview;
         if (!formatted.isEmpty()) {
+            s.delivered = true;
             if (s.window != null) s.window.wrote(formatted, complete);
             if (complete) s.lastCommitted = formatted;
         }
         s.lastPreview = p.preview;
     }
 
+    /** Forward the IME action once, even if no dictation session exists. */
+    public static boolean performAction(InputConnection input, int action) {
+        FocusGrace previous = session;
+        boolean accepted = input.performEditorAction(action);
+        if (accepted && action == EditorInfo.IME_ACTION_SEND && previous != null) {
+            Runnable stop = () -> {
+                if (session == previous && !previous.ended && !previous.returning
+                        && previous.original.editor == input) previous.afterSubmission();
+            };
+            if (Looper.myLooper() == Looper.getMainLooper()) stop.run();
+            else main.post(stop);
+        }
+        return accepted;
+    }
+
+    private void afterSubmission() {
+        // Late speech results must never enter the next message or the recovery buffer.
+        submitted = true;
+        owner.phrase = journal;  // end() calls keep(). This journal never edits the app.
+        discard();
+    }
+
+    private boolean eligibleForReset() {
+        return session == this && delivered && !ended && !returning && !foreignEditor
+                && (!detached || SystemClock.elapsedRealtime() - detachedAt <= 1800);
+    }
+
+    private SubmittedDraft.State draftState() {
+        EditorInfo info = owner.ime.getCurrentInputEditorInfo();
+        if (info == null || origin.packageName == null || !origin.packageName.equals(info.packageName)
+                || info.inputType != type || info.fieldId != field) return SubmittedDraft.State.UNKNOWN;
+        InputConnection input = owner.ime.getCurrentInputConnection();
+        if (input == null || (input != original.editor && (!chat || !detached)))
+            return SubmittedDraft.State.UNKNOWN;
+        return SubmittedDraft.read(input);
+    }
+
+    private boolean checkReset() {
+        if (!eligibleForReset()) return false;
+        EditorInfo info = owner.ime.getCurrentInputEditorInfo();
+        if (detached && info != null && info.packageName != null
+                && !info.packageName.equals(origin.packageName)) foreignEditor = true;
+        if (foreignEditor || draftState() != SubmittedDraft.State.EMPTY) return false;
+        afterSubmission();
+        return true;
+    }
+
+    private boolean missingOrReplaced(SubmittedDraft.State state) {
+        EditorInfo info = owner.ime.getCurrentInputEditorInfo();
+        if (info != null && info.packageName != null && !info.packageName.equals(origin.packageName)) {
+            foreignEditor = true;
+            return false;
+        }
+        InputConnection current = owner.ime.getCurrentInputConnection();
+        if (info == null || info.inputType == 0 || current == null)
+            return !owner.ime.isInputViewShown();
+        if (info.fieldId == field && info.inputType == type)
+            return !owner.ime.isInputViewShown() && state == SubmittedDraft.State.UNKNOWN;
+        // A chat may swap its composer for a differently identified empty text field.
+        // Read only an ordinary message field in the origin app, never a popup app.
+        return origin.packageName.equals(info.packageName) && SubmittedDraft.messageComposer(info)
+                && SubmittedDraft.read(current) == SubmittedDraft.State.EMPTY;
+    }
+
+    private void checkMissingEditor() {
+        if (!detached || !eligibleForReset()) return;
+        SubmittedDraft.State state = draftState();
+        if (state == SubmittedDraft.State.EMPTY) { afterSubmission(); return; }
+        if (!chat || state == SubmittedDraft.State.HAS_TEXT || !missingOrReplaced(state)) return;
+        int transition = detachGeneration;
+        origin.ifStillFocused(() -> main.post(() -> {
+            if (!eligibleForReset() || !detached || transition != detachGeneration) return;
+            SubmittedDraft.State now = draftState();
+            if (now == SubmittedDraft.State.EMPTY || missingOrReplaced(now)) afterSubmission();
+        }));
+    }
+
+    public static void selectionChanged(InputMethodService ime, int start, int end) {
+        FocusGrace s = session;
+        if (s == null || s.owner.ime != ime || start != 0 || end != 0 || !s.eligibleForReset()) return;
+        if (!s.checkReset()) {
+            // Some editors deliver the selection callback one UI turn before the clear.
+            main.removeCallbacks(s.resetCheck);
+            main.postDelayed(s.resetCheck, 90L);
+        }
+    }
+
     public static boolean hidden(InputMethodService ime) {
         FocusGrace s = session;
         if (s == null || s.owner.ime != ime || s.ended || s.owner != AsiVoice.visible) return false;
         if (!unlocked(ime)) { s.discard(); return false; }
-        if (s.detached) return true;
+        if (s.detached) {
+            EditorInfo info = ime.getCurrentInputEditorInfo();
+            if (info != null && info.packageName != null && !info.packageName.equals(s.origin.packageName))
+                s.foreignEditor = true;
+            return true;
+        }
+        if (s.checkReset()) return false;
         if (s.owner.held || s.owner.stopping || s.owner.touch.press.pointer() >= 0
                 || !s.requested || !DictationMicService.allowed(ime)) return false;
         s.origin.seal();
@@ -227,6 +328,13 @@ public final class FocusGrace {
         s.observeClearedDraft(s.owner);
         s.owner.phrase = s.journal;
         s.detached = true;
+        s.detachedAt = SystemClock.elapsedRealtime();
+        ++s.detachGeneration;
+        if (s.delivered) {
+            main.removeCallbacks(s.resetCheck);
+            main.postDelayed(s.resetCheck, 140L);
+            main.postDelayed(s.missingCheck, 550L);
+        }
         s.returnRequested = false;
         s.deadline = SystemClock.elapsedRealtime() + GRACE_MS;
         main.postDelayed(s.expireMic, GRACE_MS);
@@ -265,6 +373,7 @@ public final class FocusGrace {
         main.post(() -> {
             if (session != s || !s.detached || v != AsiVoice.visible || !v.ime.isInputViewShown()) return;
             if (!unlocked(v.ime)) { s.discard(); return; }
+            if (s.checkReset()) return;
             if (!v.graceEditable()) {
                 EditorInfo info = v.ime.getCurrentInputEditorInfo();
                 if (info != null && info.inputType != 0) s.discard();
@@ -338,6 +447,9 @@ public final class FocusGrace {
             owner.editor = ic;
             owner.phrase = original;
             detached = false;
+            foreignEditor = false;
+            main.removeCallbacks(resetCheck);
+            main.removeCallbacks(missingCheck);
             main.removeCallbacks(returnHint);
             floatingMic.watch(v.chip);
             main.removeCallbacks(expireMic);
@@ -368,13 +480,15 @@ public final class FocusGrace {
         FocusGrace s = session;
         if (s == null || s.owner != v || s.ended) return;
         s.ended = true;
+        main.removeCallbacks(s.resetCheck);
+        main.removeCallbacks(s.missingCheck);
         main.removeCallbacks(s.returnHint);
         s.origin.seal();
         s.releaseDisplay();
         s.floatingMic.close();
         main.removeCallbacks(s.expireMic);
         if (DictationMicService.running != null) DictationMicService.running.remove();
-        if (s.detached && s.journal.words.hasRecovery()) main.postDelayed(s.expireText, RECOVERY_MS);
+        if (!s.submitted && s.detached && s.journal.words.hasRecovery()) main.postDelayed(s.expireText, RECOVERY_MS);
         else s.clear();
     }
     private void clear() {
