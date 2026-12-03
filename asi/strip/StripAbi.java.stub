@@ -1,0 +1,36 @@
+// Compile-only signatures for the pinned 0.32 input. These classes stay in its DEX.
+import android.content.Context;
+import android.database.Cursor;
+import android.net.Uri;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+
+abstract class cdx {
+    abstract boolean x(int key, boolean fallback);
+    abstract long m(int key, long fallback);
+}
+abstract class qou extends cdx {
+    static native qou I(Context context);
+}
+abstract class fku {
+    long d;
+    fkw g;
+    abstract String j();
+    abstract boolean m();
+    abstract long asiTimestamp();
+}
+class fkw { String i; }
+class fmb {
+    static native long a(Context context);
+    static native Uri d(Context context, int kind, long id);
+    static native fku e(Context context, Cursor row);
+}
+class nvc { static native boolean p(EditorInfo editor, String mimeType); }
+class ryb { static native String d(Uri uri); }
+class pvp {}
+class qqq {}
+abstract class fks {
+    EditorInfo l;
+    static native qqq a(pvp location);
+    abstract void f(View clicked, fku image, qqq location);
+}
