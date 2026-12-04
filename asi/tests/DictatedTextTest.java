@@ -141,6 +141,25 @@ public final class DictatedTextTest {
         require(text.finish("🌙 moon"));
         eq(f.value, "🦊 🌙 moon");
 
+        // A native composing letter can replace an entire voice preview if it is
+        // still marked. Finalizing the preview must preserve text on both sides.
+        f = new Field("Before:  after", 8, 8);
+        text = f.begin();
+        require(text.partial("the full sentence"));
+        text.keep();
+        f.connection.setComposingText("x", 1);
+        eq(f.value, "Before: the full sentencex after");
+
+        f = new Field("Draft: ", 7, 7);
+        text = f.begin();
+        require(text.partial("load the two pallets"));
+        text.keep();
+        require(f.markedStart == -1);
+        int cursor = f.end;
+        f.start = cursor - 1;  // A single native backspace at the caret.
+        f.connection.commitText("", 1);
+        eq(f.value, "Draft: load the two pallet");
+
         System.out.println("Dictated text editor tests passed");
     }
 }
